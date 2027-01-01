@@ -44,26 +44,31 @@ def paint_edge_fade(p, cr: QRectF, theme: Theme, radius=CONTAINER_RADIUS,
         )
 
 
-def paint_color_btn(btn: QPushButton, color: QColor):
+def paint_color_btn(btn: QPushButton, color: QColor, theme: Theme | None = None):
     """把一个按钮画成纯色块(设置窗口与自定义配色窗口共用)。"""
     # 动态属性留个查询口:测试与调试可以按色块当前颜色断言,不用解析样式表
     btn.setProperty("color", color.name())
+    border = (
+        "rgba(0, 0, 0, 110)"
+        if theme is not None and not theme.is_dark
+        else "rgba(255, 255, 255, 30)"
+    )
     btn.setStyleSheet(
         f"QPushButton#colorBtn {{"
         f"  background: {color.name()};"
-        f"  border: 1px solid rgba(255,255,255,30);"
+        f"  border: 1px solid {border};"
         f"  border-radius: 6px;"
         f"  min-width: 60px; min-height: 26px;"
         f"}}"
     )
 
 
-def make_color_btn(color: QColor) -> QPushButton:
+def make_color_btn(color: QColor, theme: Theme | None = None) -> QPushButton:
     """新建一个色块按钮(已按 color 上色)。"""
     btn = QPushButton()
     btn.setObjectName("colorBtn")
     btn.setCursor(QCursor(Qt.PointingHandCursor))
-    paint_color_btn(btn, color)
+    paint_color_btn(btn, color, theme)
     return btn
 
 
@@ -223,6 +228,19 @@ class CloseButton(QWidget):
         self.setCursor(QCursor(Qt.PointingHandCursor))
         self.setToolTip(t("settings.close"))
         self._hover = False
+        # 构造后、首次 apply_theme 前也保持可读的深色默认值。
+        self._normal_color = QColor("#9a9aa5")
+        self._hover_color = QColor("#e0e0e8")
+        self._hover_bg = QColor(255, 255, 255, 30)
+
+    def set_theme(self, theme: Theme):
+        """按当前背景明暗重设叉号与悬停底色。"""
+        self._normal_color = QColor(theme.fixed_title_color)
+        self._hover_color = QColor(theme.text_color)
+        self._hover_bg = (
+            QColor(255, 255, 255, 30) if theme.is_dark else QColor(0, 0, 0, 22)
+        )
+        self.update()
 
     def enterEvent(self, event):
         self._hover = True
@@ -246,9 +264,9 @@ class CloseButton(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         if self._hover:
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(255, 255, 255, 30))
+            p.setBrush(self._hover_bg)
             p.drawRoundedRect(QRectF(0.0, 0.0, 24.0, 24.0), 6.0, 6.0)
-        color = QColor("#e0e0e8") if self._hover else QColor("#9a9aa5")
+        color = self._hover_color if self._hover else self._normal_color
         p.setPen(QPen(color, 1.6, Qt.SolidLine, Qt.RoundCap))
         p.drawLine(QPoint(9, 9), QPoint(15, 15))
         p.drawLine(QPoint(15, 9), QPoint(9, 15))
@@ -386,6 +404,7 @@ class FloatingPanel(QWidget):
         )
         self.setStyleSheet(self._panel_qss(theme))
         self.setFont(QFont(theme.font_family, 10))
+        self.header.close_btn.set_theme(theme)
         self.on_theme_applied(theme)
         self._fade_pixmap = None
         self._fade_key = None

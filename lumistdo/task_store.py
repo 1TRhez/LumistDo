@@ -81,11 +81,31 @@ class TaskStore:
         if not isinstance(data, list):
             self._quarantine_corrupt_file("任务文件格式错误：顶层内容必须是列表")
             return
+        seen_ids = set()
         for d in data:
             try:
-                self.tasks.append(Task.from_dict(d))
+                task = Task.from_dict(d)
             except (KeyError, TypeError):
                 continue  # 跳过单条坏数据
+            # JSON 可以是任意形状；不合法字段若带进 UI，会在 .strip()、排序或
+            # 以 id 为键建控件索引时抛异常，表现为“任务文件里有一条坏数据就启不来”。
+            if (
+                not isinstance(task.id, str)
+                or not task.id
+                or task.id in seen_ids
+                or not isinstance(task.text, str)
+                or type(task.completed) is not bool
+                or type(task.deleted) is not bool
+                or any(
+                    value is not None and not isinstance(value, str)
+                    for value in (
+                        task.created_at, task.completed_at, task.deleted_at,
+                    )
+                )
+            ):
+                continue
+            seen_ids.add(task.id)
+            self.tasks.append(task)
 
     def save(self):
         atomic_write_text(

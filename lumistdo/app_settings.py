@@ -258,9 +258,10 @@ def radio_qss(theme: Theme) -> str:
         fill = "rgba(0, 0, 0, 10)"
     a = theme.accent_color
     accent = f"rgb({a.red()}, {a.green()}, {a.blue()})"
+    text = theme.text_color.name()
     return (
         "QRadioButton {"
-        "  color: #c8c8d2;"
+        f"  color: {text};"
         "  spacing: 8px;"
         "}"
         "QRadioButton::indicator {"
@@ -343,7 +344,8 @@ class AppSettings:
             return cls()
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+        # 非 UTF-8 字节（写字板/磁盘异常等）不能让设置加载拖垮整个启动。
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             return cls()
         if not isinstance(data, dict):
             return cls()

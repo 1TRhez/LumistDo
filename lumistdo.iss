@@ -15,7 +15,7 @@
 
 #define MyAppName "LumistDo"
 #define MyAppNameZh "览明贴"
-#define MyAppVersion "1.3.2"
+#define MyAppVersion "1.3.4"
 #define MyAppPublisher "1TRhez"
 #define MyAppURL "https://github.com/1TRhez/LumistDo"
 

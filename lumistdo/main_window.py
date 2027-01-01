@@ -69,6 +69,7 @@ from .blur_behind import apply_to_widget
 from .edge_halo import EdgeHalo
 from . import autostart
 from . import global_hotkeys
+from .window_activation import bring_window_to_front
 
 PANEL_MARGIN = 8    # 羽化环带的宽度:光环窗口比窗口四周各宽这么多
 PANEL_RADIUS = 8    # 容器圆角(糊区永远是窗口矩形,四角那点残糊见 _apply_blur_behind)
@@ -160,7 +161,7 @@ QPushButton#footerBtn {{
     font-weight: 600;
     letter-spacing: 1px;
 }}
-QPushButton#footerBtn:hover {{ color: #d0d0d8; }}
+QPushButton#footerBtn:hover {{ color: {txt.name()}; }}
 QPushButton#settingsBtn {{
     background: transparent;
     border: none;
@@ -565,6 +566,10 @@ class MainWindow(QWidget):
         self._scroll_anim = None
         self._always_on_top = self.settings.always_on_top  # 置顶态,showEvent 里原生应用
         self._always_on_bottom = self.settings.always_on_bottom  # 置底态,同上
+        # 置底时用户主动唤回（托盘/二次启动）会临时把窗口提到普通层级；
+        # 失去激活后再自动沉底。不能把这项设置改掉：它只是短暂让行。
+        self._bottom_suspended = False
+        self._reregistering = False
         self._position_fixed = self.settings.position_fixed  # 固定态:禁止拖动与缩放
         self._show_in_taskbar = self.settings.show_in_taskbar  # 是否在任务栏放图标
         self._taskbar_style_applied = None  # None = 还没应用过,见 _apply_taskbar_style
@@ -587,6 +592,12 @@ class MainWindow(QWidget):
         self._reveal_timer = QTimer(self)
         self._reveal_timer.setSingleShot(True)
         self._reveal_timer.timeout.connect(self._on_reveal_timeout)
+        # 置底窗口临时唤回后，失焦一小会儿再恢复置底；留出托盘单击的
+        # “激活丢失 → activated 信号”这段时间，用户仍可用托盘把它收起。
+        self._bottom_resume_timer = QTimer(self)
+        self._bottom_resume_timer.setSingleShot(True)
+        self._bottom_resume_timer.setInterval(300)
+        self._bottom_resume_timer.timeout.connect(self._resume_pinned_bottom)
         QApplication.instance().aboutToQuit.connect(self._save_settings_on_quit)
         self._dragged_task_id = None
         self._task_drag_global_pos = None
@@ -1605,24 +1616,37 @@ class MainWindow(QWidget):
 
     # ---- 层级:图钉置顶 / 置底 ----
     def event(self, event):
-        """置底态下窗口被激活时重新压回底层。
+        """维护置底态；用户主动唤回时短暂让行，失焦后再压回底层。
 
         打开设置/历史窗口(它们是独立的置顶工具窗)会让系统把主窗口一起提到前面,
         用户看到的就是"置底失灵";激活事件里再压一次即可恢复。
         """
-        if event.type() == QEvent.WindowActivate and self._always_on_bottom:
-            QTimer.singleShot(0, self._apply_z_order)
+        if event.type() == QEvent.WindowActivate:
+            self._bottom_resume_timer.stop()
+            if self._always_on_bottom and not self._bottom_suspended:
+                QTimer.singleShot(0, self._apply_z_order)
+        elif event.type() == QEvent.WindowDeactivate:
+            # _reregister_for_taskbar 内部会 hide→show：那不是用户离开，
+            # 不能让它把刚唤回的窗口在半路重新压回底层。
+            if (self._always_on_bottom and self._bottom_suspended
+                    and not self._reregistering
+                    and not self.isActiveWindow()):
+                self._bottom_resume_timer.start()
         return super().event(event)
 
     def _apply_z_order(self):
         """按当前置顶/置底状态校正窗口层级(置底优先)。
 
+        唯一例外是置底窗口正被临时唤回:此时不改 z-order,保留
+        _show_and_raise 刚抬起来的位置;失焦计时结束才恢复沉底。
         Windows 上直接走原生 SetWindowPos 改 z-order,不重建窗口也不闪烁;
         原生不可用(非 Windows 或窗口未显示)时返回 False,由调用方退回 Qt 标志。
         """
         if _user32 is None or not self.isVisible():
             return False
         if self._always_on_bottom:
+            if self._bottom_suspended:
+                return True
             layer = HWND_BOTTOM       # 压到所有普通窗口与输入法窗口之下、桌面之上
         elif self._always_on_top:
             layer = HWND_TOPMOST
@@ -1634,6 +1658,21 @@ class MainWindow(QWidget):
             0, 0, 0, 0,
             SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE,
         ))
+
+    def _resume_pinned_bottom(self):
+        """临时唤回结束：恢复“始终置底”的原层级。"""
+        if not self._always_on_bottom or not self._bottom_suspended:
+            return
+        if self._reregistering:
+            self._bottom_resume_timer.start()
+            return
+        if self.isActiveWindow():
+            # 计时器到点的同一轮用户又点回窗口了；保持唤回态，
+            # 下次 WindowDeactivate 会重新启动计时。
+            return
+        self._bottom_suspended = False
+        if self.isVisible():
+            self._apply_z_order()
 
     def _ensure_hotkeys(self):
         """窗口句柄变了就重挂全局热键。
@@ -1750,6 +1789,8 @@ class MainWindow(QWidget):
         self.settings.always_on_top = pinned
         self._always_on_top = pinned
         if pinned:
+            self._bottom_resume_timer.stop()
+            self._bottom_suspended = False
             self._always_on_bottom = False
             self.settings.always_on_bottom = False
         self._sync_pin_btn()
@@ -1774,6 +1815,9 @@ class MainWindow(QWidget):
         与置顶互斥,置底时自动取消置顶;非 Windows 无原生支持,退回普通层级。
         """
         on_bottom = bool(on_bottom)
+        # 重新选择或取消置底都从明确的沉底状态开始，不继承旧的临时唤回。
+        self._bottom_resume_timer.stop()
+        self._bottom_suspended = False
         self.settings.always_on_bottom = on_bottom
         self._always_on_bottom = on_bottom
         if on_bottom:
@@ -1890,8 +1934,14 @@ class MainWindow(QWidget):
         if not self.isVisible():
             return
         focused = QApplication.focusWidget()
-        self.hide()
-        self.show()
+        # 这次隐藏是内部重登记，不是用户收起窗口；期间掉激活不能启动
+        # “失焦后恢复置底”计时，否则刚唤回的窗口会在重登记半路又沉底。
+        self._reregistering = True
+        try:
+            self.hide()
+            self.show()
+        finally:
+            self._reregistering = False
         if focused is not None:
             QTimer.singleShot(0, lambda: self._restore_focus(focused))
 
@@ -1944,14 +1994,30 @@ class MainWindow(QWidget):
         self._settings_save_timer.start()
 
     def toggle_visible(self):
-        """托盘图标左键:窗口可见就藏起来,藏起来了就显示并激活。"""
-        if self.isVisible() and not self.isMinimized():
-            self.hide()
-        else:
+        """托盘图标左键:唤出窗口；可见且在前台时再点一次就收起。
+
+        置底窗口即使被盖住，isVisible() 也一直是 True。以前第一次点击会把
+        它 hide 掉，随后任何调用方再 show 又立刻被压回底层，看起来就是
+        “界面消失、怎么也显示不了”。置底时第一次点击必须先真正唤回。
+        """
+        if not self.isVisible() or self.isMinimized():
             self._show_and_raise()
+        elif self._always_on_bottom and not self._bottom_suspended:
+            self._show_and_raise()
+        else:
+            self._bottom_resume_timer.stop()
+            self._bottom_suspended = False
+            self.hide()
 
     def _show_and_raise(self):
-        """显示窗口并提到当前层级设置允许的最前面(置底态下仍是置底)。"""
+        """显示窗口并真正带到用户面前。
+
+        置底窗口先临时让行（令 _apply_z_order 的延迟回调不再把它压回去），
+        失焦 300ms 后才自动恢复置底；普通/置顶窗口按各自层级显示。
+        """
+        if self._always_on_bottom:
+            self._bottom_resume_timer.stop()
+            self._bottom_suspended = True
         # 先兜住"被最小化/被原生隐藏"两种状态:showNormal 对隐藏窗口也安全,
         # 能保证窗口状态与 Qt 的可见性标记一致,不会出现点了没反应。
         self.setWindowState(self.windowState() & ~Qt.WindowMinimized)
@@ -1964,6 +2030,9 @@ class MainWindow(QWidget):
         QTimer.singleShot(0, self._apply_z_order)
         self.raise_()
         self.activateWindow()
+        # activateWindow 只看 Qt 自己的激活标记；进程在后台、或 Qt 误以为
+        # 自己仍激活时它不会真正请求系统。原生那条路负责穿过前台锁。
+        bring_window_to_front(int(self.winId()), keep_topmost=self._always_on_top)
 
     # ---- 固定窗口位置(禁止拖动与缩放) ----
     def set_position_fixed(self, fixed):
@@ -2166,4 +2235,3 @@ class MainWindow(QWidget):
         # 鼠标真正离开窗口且不在缩放中时,复位 resize 光标
         if self._resize_dir is None:
             self._apply_edge_cursor(None)
-

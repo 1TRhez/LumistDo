@@ -22,6 +22,7 @@ from lumistdo.i18n import product_name, set_language, t
 from lumistdo.main_window import MainWindow
 from lumistdo.single_instance import SingleInstance
 from lumistdo.task_store import TaskStore
+from lumistdo.window_activation import allow_foreground_transfer
 
 
 ICON_FILE = icon_file()
@@ -63,6 +64,12 @@ def main():
     if not os.environ.get("LUMISTDO_SKIP_SINGLE_INSTANCE"):
         guard = SingleInstance(DATA_DIR)
         if not guard.try_acquire(5000 if restarting else 0):
+            # 已有实例：请它把可能藏在托盘/其他窗口后面的主窗唤出来。
+            # 只有唤醒通道也确实不可用（旧版或异常状态）才退回提示框。
+            # 新进程通常拥有前台权限，先交给旧实例再发请求。
+            allow_foreground_transfer()
+            if guard.notify_running():
+                return
             dialogs.information(
                 None, product_name(),
                 t("app.running", name=product_name()),
@@ -70,6 +77,10 @@ def main():
             return
     store = TaskStore(TASKS_FILE)
     window = MainWindow(store, settings_path=SETTINGS_FILE)
+    if guard is not None:
+        # 监听失败不挡住启动：单实例保护仍然有效，只是二次启动会退回提示框。
+        guard.listen()
+        guard.activation_requested.connect(window._show_and_raise)
     window.show()
     if store.load_warning:
         QTimer.singleShot(

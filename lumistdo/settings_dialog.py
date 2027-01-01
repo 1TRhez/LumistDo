@@ -310,10 +310,14 @@ class CustomColorWindow(QWidget):
         hint.setObjectName("hintLabel")   # 配色由 panel_chrome_qss 按主题给
         root.addWidget(hint)
 
-        self._bg_btn = make_color_btn(QColor(self._settings.bg_color))
+        self._bg_btn = make_color_btn(
+            QColor(self._settings.bg_color), self._settings.to_theme(),
+        )
         root.addWidget(self._row(t("custom.bg"), self._bg_btn, self._pick_bg))
 
-        self._txt_btn = make_color_btn(QColor(self._settings.text_color))
+        self._txt_btn = make_color_btn(
+            QColor(self._settings.text_color), self._settings.to_theme(),
+        )
         root.addWidget(self._row(t("custom.text"), self._txt_btn, self._pick_text))
 
         btn_row = QHBoxLayout()
@@ -353,7 +357,7 @@ class CustomColorWindow(QWidget):
         color = pick_color(QColor(self._settings.bg_color), t("custom.pick_bg"), self)
         if color.isValid():
             self._settings.bg_color = color.name()
-            paint_color_btn(self._bg_btn, color)
+            paint_color_btn(self._bg_btn, color, self._settings.to_theme())
             self._emit()
 
     def _pick_text(self):
@@ -362,7 +366,7 @@ class CustomColorWindow(QWidget):
         )
         if color.isValid():
             self._settings.text_color = color.name()
-            paint_color_btn(self._txt_btn, color)
+            paint_color_btn(self._txt_btn, color, self._settings.to_theme())
             self._emit()
 
     def restore_defaults(self):
@@ -376,10 +380,11 @@ class CustomColorWindow(QWidget):
 
     def refresh(self):
         """把 settings 里的颜色重新画到色块上(外观被别处改动时调用)。"""
+        theme = self._settings.to_theme()
         bg = QColor(self._settings.bg_color)
         text = QColor(self._settings.text_color)
-        paint_color_btn(self._bg_btn, bg)
-        paint_color_btn(self._txt_btn, text)
+        paint_color_btn(self._bg_btn, bg, theme)
+        paint_color_btn(self._txt_btn, text, theme)
         self.reset_btn.setIcon(QIcon(reset_glyph(16, text)))
         self._fade_pixmap = None
         self._fade_key = None
@@ -400,6 +405,9 @@ class CustomColorWindow(QWidget):
         )
         self.setStyleSheet(panel_widgets_qss(theme) + panel_chrome_qss(theme))
         self.setFont(QFont(theme.font_family, 10))
+        self.header.close_btn.set_theme(theme)
+        paint_color_btn(self._bg_btn, QColor(self._settings.bg_color), theme)
+        paint_color_btn(self._txt_btn, QColor(self._settings.text_color), theme)
         self.reset_btn.setIcon(QIcon(reset_glyph(16, QColor(theme.text_color))))
         self._fade_pixmap = None
         self._fade_key = None
@@ -495,19 +503,6 @@ class SettingsWindow(QWidget):
             btn.setCursor(QCursor(Qt.PointingHandCursor))
             btn.setToolTip(preset_name(p["name"]))
             btn.setAccessibleName(preset_name(p["name"]))
-            btn.setStyleSheet(
-                f"QPushButton {{"
-                f"  background: {p['bg']};"
-                f"  border: 2px solid rgba(255,255,255,40);"
-                f"  border-radius: 14px;"
-                f"}}"
-                f"QPushButton:hover {{"
-                f"  border-color: #5ea0ff;"
-                f"}}"
-                f"QPushButton[selected=\"true\"] {{"
-                f"  border-color: #5ea0ff;"
-                f"}}"
-            )
             btn.clicked.connect(lambda checked=False, preset=p: self._apply_preset(preset))
             preset_row.addWidget(btn)
             self._preset_btns[p["name"]] = btn
@@ -520,20 +515,6 @@ class SettingsWindow(QWidget):
         self._custom_btn.setAccessibleName(t("preset.custom"))
         self._custom_btn.setIcon(QIcon(custom_preset_glyph(16)))
         self._custom_btn.setIconSize(QSize(16, 16))
-        self._custom_btn.setStyleSheet(
-            "QPushButton {"
-            "  background: rgba(255,255,255,12);"
-            "  border: 2px dashed rgba(255,255,255,45);"
-            "  border-radius: 14px;"
-            "}"
-            "QPushButton:hover {"
-            "  border-color: #5ea0ff;"
-            "}"
-            "QPushButton[selected=\"true\"] {"
-            "  border-style: solid;"
-            "  border-color: #5ea0ff;"
-            "}"
-        )
         self._custom_btn.clicked.connect(self.open_custom_colors)
         preset_row.addWidget(self._custom_btn)
         preset_row.addStretch()
@@ -716,6 +697,10 @@ class SettingsWindow(QWidget):
             panel_widgets_qss(theme) + radio_qss(theme) + panel_chrome_qss(theme),
         )
         self.setFont(QFont(theme.font_family, 10))
+        self.header.close_btn.set_theme(theme)
+        self._style_preset_buttons(theme)
+        self._paint_color_btn(self._bg_btn, self._bg_color)
+        self._paint_color_btn(self._txt_btn, self._txt_color)
         self._reset_btn.setIcon(QIcon(reset_glyph(16, QColor(theme.text_color))))
         self._fade_pixmap = None
         self._fade_key = None
@@ -967,10 +952,10 @@ class SettingsWindow(QWidget):
         return lbl
 
     def _make_color_btn(self, color: QColor) -> QPushButton:
-        return make_color_btn(color)
+        return make_color_btn(color, self._settings.to_theme())
 
     def _paint_color_btn(self, btn: QPushButton, color: QColor):
-        paint_color_btn(btn, color)
+        paint_color_btn(btn, color, self._settings.to_theme())
 
     def _emit_changed(self):
         """将当前 UI 状态写回 settings 并通知主窗口刷新。"""
@@ -1067,6 +1052,41 @@ class SettingsWindow(QWidget):
         for name, btn in self._preset_btns.items():
             self._set_selected(btn, name == current)
         self._set_selected(self._custom_btn, current == CUSTOM_PRESET)
+
+    def _style_preset_buttons(self, theme):
+        """预设色块与自定义入口的描边跟随明暗：亮底上不再用半透明白边。"""
+        accent = theme.accent_color.name()
+        if theme.is_dark:
+            outline = "rgba(255, 255, 255, 40)"
+            custom_bg = "rgba(255, 255, 255, 12)"
+            custom_outline = "rgba(255, 255, 255, 45)"
+        else:
+            outline = "rgba(0, 0, 0, 110)"
+            custom_bg = "rgba(0, 0, 0, 8)"
+            custom_outline = "rgba(0, 0, 0, 110)"
+        for preset in PRESETS:
+            btn = self._preset_btns[preset["name"]]
+            btn.setStyleSheet(
+                f"QPushButton {{"
+                f"  background: {preset['bg']};"
+                f"  border: 2px solid {outline};"
+                f"  border-radius: 14px;"
+                f"}}"
+                f"QPushButton:hover {{ border-color: {accent}; }}"
+                f"QPushButton[selected=\"true\"] {{ border-color: {accent}; }}"
+            )
+        self._custom_btn.setStyleSheet(
+            f"QPushButton {{"
+            f"  background: {custom_bg};"
+            f"  border: 2px dashed {custom_outline};"
+            f"  border-radius: 14px;"
+            f"}}"
+            f"QPushButton:hover {{ border-color: {accent}; }}"
+            f"QPushButton[selected=\"true\"] {{"
+            f"  border-style: solid;"
+            f"  border-color: {accent};"
+            f"}}"
+        )
 
     @staticmethod
     def _set_selected(btn, selected):
